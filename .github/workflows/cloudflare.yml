@@ -26,6 +26,10 @@ jobs:
           git archive HEAD -- . ':(exclude).github' | tar -x -C "$RUNNER_TEMP/site"
           test -s "$RUNNER_TEMP/site/index.html"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/site/deployment.txt"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Install Wrangler
         run: npm install --prefix "$RUNNER_TEMP/tools" --no-fund --no-audit wrangler@4.177.0
       - name: Deploy production
