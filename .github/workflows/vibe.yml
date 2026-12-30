@@ -1,0 +1,66 @@
+name: Publish VibeHosting
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibe-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Package public files
+        run: |
+          test -s index.html
+          git archive --format=zip -o "$RUNNER_TEMP/site.zip" HEAD -- . ':(exclude).github'
+          cd "$RUNNER_TEMP"
+          echo "$GITHUB_SHA" > deployment.txt
+          zip -q site.zip deployment.txt
+      - name: Publish and wait for LIVE
+        env:
+          VIBE_EMAIL: ${{ secrets.VIBE_EMAIL }}
+          VIBE_PASSWORD: ${{ secrets.VIBE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${VIBE_EMAIL:?Configure VIBE_EMAIL}" "${VIBE_PASSWORD:?Configure VIBE_PASSWORD}"
+          api=https://hostingvibe.ru/api
+          project="$api/projects/cmy8zsd2c01fk612t2ud0gs5g"
+          request() { curl -fsS --connect-timeout 20 --max-time 120 "$@"; }
+          token=$(jq -nc '{email:env.VIBE_EMAIL,password:env.VIBE_PASSWORD}' |
+            request -H 'Content-Type: application/json' --data-binary @- "$api/auth/login" |
+            jq -er '.token | strings | select(length > 0)')
+          echo "::add-mask::$token"
+          unset VIBE_PASSWORD VIBE_EMAIL
+          authenticated() { request -H "Authorization: Bearer $token" "$@"; }
+          id=$(authenticated -F "file=@$RUNNER_TEMP/site.zip" "$project/deploy" |
+            jq -er '.deploymentId | strings | select(test("^[a-zA-Z0-9_-]+$"))')
+          for attempt in {1..40}; do
+            status=$(authenticated --retry 2 "$project/deployments/$id/status" | jq -er '.status')
+            case "$status" in
+              LIVE) exit 0 ;;
+              FAILED|SUPERSEDED) echo "::error::VibeHosting deployment $status"; exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo "::error::VibeHosting deployment timed out"
+          exit 1
+      - name: Verify published revision
+        run: |
+          for attempt in {1..8}; do
+            if curl -fsS --max-time 20 "https://tgr-vizitka.hostingvibe.ru/deployment.txt?v=$GITHUB_SHA" | grep -Fxq "$GITHUB_SHA"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
